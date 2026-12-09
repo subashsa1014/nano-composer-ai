@@ -1,4 +1,7 @@
+from pathlib import Path
+from uuid import uuid4
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from app.jats_engine import JatsXmlEngine, XmlEdit
 from app.typesetting import PaginationEngine, TableSpec, TypesettingDocument
@@ -8,20 +11,16 @@ from app.table_engine import CalsTableEngine
 from app.math_engine import MathEngine
 from app.reference_engine import FootnoteReferenceEngine
 from app.ai_assistant import PublishingAssistant
+from app.export_engine import create_epub, create_production_package, jats_to_html
+from app.project_store import ProjectStore
 
 
 class XmlRequest(BaseModel):
     xml: str = Field(min_length=1)
-
-
 class SchemaRequest(XmlRequest):
     schema: str = Field(min_length=1)
-
-
 class XPathRequest(XmlRequest):
     expression: str = Field(min_length=1)
-
-
 class EditRequest(XmlRequest):
     path: str = Field(min_length=1)
     operation: str
@@ -29,47 +28,48 @@ class EditRequest(XmlRequest):
     name: str = ""
     namespace: str | None = None
     approved: bool = False
-
-
 class TypesettingRequest(BaseModel):
     title: str = "Untitled"
     body: str = ""
     page_width_mm: float = 210
     page_height_mm: float = 297
     margin_mm: float = 18
-
-
 class PdfRequest(TypesettingRequest):
     output_path: str = "nano-composer-output.pdf"
-
-
 class TableRequest(BaseModel):
     rows: list[list[str]]
     repeat_header: bool = False
-
-
 class XmlTableRequest(BaseModel):
     xml: str
-
-
 class MathMlRequest(BaseModel):
     mathml: str
-
-
 class TexRequest(BaseModel):
     tex: str
-
-
 class QaRequest(BaseModel):
     xml: str
     body: str = ""
     missing_assets: list[str] = []
     use_ollama: bool = False
     ollama_model: str = "llama3.2"
+class ExportRequest(BaseModel):
+    xml: str = Field(min_length=1)
+    title: str | None = None
+class CreateDocumentRequest(BaseModel):
+    project_id: str = "default"
+    title: str
+    xml: str
+    actor: str = "local"
+class UpdateDocumentRequest(BaseModel):
+    expected_version: int = Field(ge=1)
+    xml: str
+    actor: str = "local"
+class WorkflowRequest(BaseModel):
+    action: str
+    actor: str = "local"
+    comment: str = ""
 
-
-app = FastAPI(title="Nano Composer AI Publishing Engine", version="0.6.0")
-
+app = FastAPI(title="Nano Composer AI Publishing Engine", version="0.7.0")
+store = ProjectStore()
 
 @app.post("/jats/validate")
 def validate(request: XmlRequest):
@@ -80,7 +80,6 @@ def validate(request: XmlRequest):
     except Exception as exc:
         return {"valid": False, "issues": [{"severity": "error", "code": "XML_PARSE", "message": str(exc), "line": None, "column": None}]}
 
-
 @app.post("/jats/repair-suggestions")
 def repair_suggestions(request: XmlRequest):
     try:
@@ -89,115 +88,137 @@ def repair_suggestions(request: XmlRequest):
     except Exception:
         return {"suggestions": [{"code": "XML_PARSE", "description": "The XML is not well formed.", "approved": False}]}
 
-
 @app.post("/jats/xpath")
 def xpath(request: XPathRequest):
-    try:
-        return {"results": JatsXmlEngine(request.xml).xpath(request.expression)}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
+    try: return {"results": JatsXmlEngine(request.xml).xpath(request.expression)}
+    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
 
 @app.post("/jats/xslt")
 def xslt(request: SchemaRequest):
-    try:
-        return {"output": JatsXmlEngine(request.xml).xslt(request.schema)}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
+    try: return {"output": JatsXmlEngine(request.xml).xslt(request.schema)}
+    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
 
 @app.post("/jats/validate/dtd")
 def validate_dtd(request: SchemaRequest):
     return {"issues": [x.to_dict() for x in JatsXmlEngine(request.xml).validate_dtd(request.schema)]}
-
-
 @app.post("/jats/validate/xsd")
 def validate_xsd(request: SchemaRequest):
     return {"issues": [x.to_dict() for x in JatsXmlEngine(request.xml).validate_xsd(request.schema)]}
-
-
 @app.post("/jats/validate/relax-ng")
 def validate_relax_ng(request: SchemaRequest):
     return {"issues": [x.to_dict() for x in JatsXmlEngine(request.xml).validate_relax_ng(request.schema)]}
-
-
 @app.post("/jats/validate/schematron")
 def validate_schematron(request: SchemaRequest):
     return {"issues": [x.to_dict() for x in JatsXmlEngine(request.xml).validate_schematron(request.schema)]}
 
-
 @app.post("/jats/edit")
 def edit(request: EditRequest):
-    if not request.approved:
-        raise HTTPException(status_code=403, detail="Source edits require explicit approval")
+    if not request.approved: raise HTTPException(status_code=403, detail="Source edits require explicit approval")
     try:
-        engine = JatsXmlEngine(request.xml)
-        updated, _ = engine.edit(XmlEdit(request.path, request.operation, request.value, request.name, request.namespace))
+        updated, _ = JatsXmlEngine(request.xml).edit(XmlEdit(request.path, request.operation, request.value, request.name, request.namespace))
         return {"approved": True, "xml": updated.xml()}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
+    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
 
 @app.post("/typesetting/paginate")
 def paginate(request: TypesettingRequest):
-    document = TypesettingDocument(request.title, request.body, request.page_width_mm, request.page_height_mm, request.margin_mm)
-    result = PaginationEngine().paginate(document)
+    result = PaginationEngine().paginate(TypesettingDocument(request.title, request.body, request.page_width_mm, request.page_height_mm, request.margin_mm))
     return {"pageCount": result.page_count, "overflow": result.overflow, "textFrames": result.text_frames}
-
-
 @app.post("/tables/validate")
 def validate_table(request: TableRequest):
-    engine = CalsTableEngine()
-    issues = engine.inspect_matrix(request.rows)
-    if not issues:
-        issues = engine.inspect_matrix(request.rows)
+    issues = CalsTableEngine().inspect_matrix(request.rows)
     return {"valid": not issues, "issues": issues}
-
-
 @app.post("/tables/inspect-xml")
 def inspect_table_xml(request: XmlTableRequest):
     issues = CalsTableEngine().inspect_xml(request.xml)
     return {"valid": not issues, "issues": issues}
-
-
 @app.post("/math/validate-mathml")
 def validate_mathml(request: MathMlRequest):
     issues = MathEngine().validate_mathml(request.mathml)
     return {"valid": not issues, "issues": issues}
-
-
 @app.post("/math/validate-tex")
 def validate_tex(request: TexRequest):
     issues = MathEngine().validate_tex(request.tex)
     return {"valid": not issues, "issues": issues}
-
-
 @app.post("/math/tex-preview")
 def tex_preview(request: TexRequest):
-    try:
-        return {"mathml": MathEngine().tex_to_mathml(request.tex)}
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
+    try: return {"mathml": MathEngine().tex_to_mathml(request.tex)}
+    except ValueError as exc: raise HTTPException(status_code=400, detail=str(exc))
 @app.post("/references/inspect")
 def inspect_references(request: XmlRequest):
     issues = FootnoteReferenceEngine().inspect(request.xml)
     return {"valid": not issues, "issues": issues}
-
-
 @app.post("/pdf/compose")
 def compose_pdf(request: PdfRequest):
-    try:
-        return PdfCompositionEngine().compose(request.title, request.body, request.output_path)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
+    try: return PdfCompositionEngine().compose(request.title, request.body, request.output_path)
+    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
 @app.post("/qa/inspect")
 def qa(request: QaRequest):
     findings = QualityAssurance().inspect(request.xml, request.body, request.missing_assets)
-    findings += FootnoteReferenceEngine().inspect(request.xml)
-    findings += CalsTableEngine().inspect_xml(request.xml)
-    suggestions = PublishingAssistant().suggestions(request.xml, findings, request.use_ollama, request.ollama_model)
-    return {"findings": findings, "suggestions": suggestions}
+    findings += FootnoteReferenceEngine().inspect(request.xml) + CalsTableEngine().inspect_xml(request.xml)
+    return {"findings": findings, "suggestions": PublishingAssistant().suggestions(request.xml, findings, request.use_ollama, request.ollama_model)}
+
+@app.post("/exports/html")
+def export_html(request: ExportRequest):
+    try: return {"html": jats_to_html(request.xml, request.title)}
+    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/exports/jats")
+def export_jats(request: ExportRequest):
+    try:
+        JatsXmlEngine(request.xml)
+        return {"xml": request.xml}
+    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/exports/epub")
+def export_epub(request: ExportRequest):
+    try:
+        path = Path("artifacts") / f"{uuid4()}.epub"
+        create_epub(request.xml, path, request.title)
+        return FileResponse(path, filename="article.epub", media_type="application/epub+zip")
+    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/exports/package")
+def export_package(request: ExportRequest):
+    try:
+        path = Path("artifacts") / f"{uuid4()}.zip"
+        create_production_package(request.xml, path, request.title)
+        return FileResponse(path, filename="production-package.zip", media_type="application/zip")
+    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/projects/documents")
+def create_document(request: CreateDocumentRequest):
+    try:
+        JatsXmlEngine(request.xml)
+        return store.create_document(request.project_id, request.title, request.xml, request.actor)
+    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
+
+@app.get("/projects/documents/{document_id}")
+def get_document(document_id: str):
+    document = store.get_document(document_id)
+    if document is None: raise HTTPException(status_code=404, detail="Document not found")
+    return document
+
+@app.put("/projects/documents/{document_id}")
+def update_document(document_id: str, request: UpdateDocumentRequest):
+    try:
+        JatsXmlEngine(request.xml)
+        return store.update_document(document_id, request.expected_version, request.xml, request.actor)
+    except KeyError as exc: raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc: raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
+
+@app.get("/projects/documents/{document_id}/revisions")
+def document_revisions(document_id: str):
+    if store.get_document(document_id) is None: raise HTTPException(status_code=404, detail="Document not found")
+    return {"revisions": store.revisions(document_id)}
+
+@app.post("/projects/documents/{document_id}/workflow")
+def workflow(document_id: str, request: WorkflowRequest):
+    try: return store.transition(document_id, request.action, request.actor, request.comment)
+    except KeyError as exc: raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc: raise HTTPException(status_code=409, detail=str(exc))
+
+@app.get("/projects/documents/{document_id}/audit")
+def audit_history(document_id: str):
+    if store.get_document(document_id) is None: raise HTTPException(status_code=404, detail="Document not found")
+    return {"events": store.history(document_id)}
