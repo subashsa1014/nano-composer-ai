@@ -1,42 +1,64 @@
 # Nano Composer AI
 
-Nano Composer AI is an original modular publishing application repository.
+## Milestone 5 — Tauri 2 desktop shell
 
-## Implemented milestones
+Milestone 5 adds the native Windows desktop integration layer:
 
-- XML parsing and JATS structural diagnostics
-- DTD, XSD, Relax NG, and Schematron validation adapters
-- XPath and XSLT processing
-- Approval-gated XML edits and undo history
-- Publishing workstation React UI shell
-- Independent pagination estimates and text frames
-- Table validation
-- Vector PDF composition through ReportLab
-- Automated quality checks
+- Tauri 2 application configuration
+- Main-window lifecycle and native shell
+- NSIS and MSI bundle targets
+- Secure desktop command handlers
+- Native text-file read/write commands
+- Tauri API bridge for React
+- Desktop capability and CSP configuration
 
-## Running
+### Web development
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+### Tauri development
+
+```bash
+cd frontend
+npm install
+npm run tauri:dev
+```
+
+The Tauri package requires Rust and Microsoft Visual C++ Build Tools on Windows.
+
+### Windows installer build
+
+```bash
+cd frontend
+npm install
+npm run tauri:build
+```
+
+Build artifacts are emitted into `src-tauri/target/release/bundle/nsis` and `src-tauri/target/release/bundle/msi`.
+
+### Backend
 
 ```bash
 cd python
 python -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 uvicorn app.main:app --reload
-
-cd ../frontend
-npm install
-npm run dev
 ```
 
-## Testing
+### Tests
 
 ```bash
 cd python
 .venv/bin/python -m pytest
+
 cd ../frontend
 npm test
 npm run build
+
+cd ../src-tauri
+cargo test
 ```
-
-## Scope
-
-The desktop shell is web-technology based and intended for Tauri packaging. The vector PDF engine is implemented. Advanced automatic kerning, hyphenation, CALS rowspan/layout, equation typesetting, and full production workflow are engine modules planned for subsequent detailed milestones and are not claimed here as complete.
