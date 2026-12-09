@@ -1,10 +1,13 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
-
 from app.jats_engine import JatsXmlEngine, XmlEdit
 from app.typesetting import PaginationEngine, TableSpec, TypesettingDocument
 from app.pdf_engine import PdfCompositionEngine
 from app.quality import QualityAssurance
+from app.table_engine import CalsTableEngine
+from app.math_engine import MathEngine
+from app.reference_engine import FootnoteReferenceEngine
+from app.ai_assistant import PublishingAssistant
 
 
 class XmlRequest(BaseModel):
@@ -45,13 +48,27 @@ class TableRequest(BaseModel):
     repeat_header: bool = False
 
 
+class XmlTableRequest(BaseModel):
+    xml: str
+
+
+class MathMlRequest(BaseModel):
+    mathml: str
+
+
+class TexRequest(BaseModel):
+    tex: str
+
+
 class QaRequest(BaseModel):
     xml: str
     body: str = ""
     missing_assets: list[str] = []
+    use_ollama: bool = False
+    ollama_model: str = "llama3.2"
 
 
-app = FastAPI(title="Nano Composer AI Publishing Engine", version="0.4.0")
+app = FastAPI(title="Nano Composer AI Publishing Engine", version="0.6.0")
 
 
 @app.post("/jats/validate")
@@ -130,7 +147,43 @@ def paginate(request: TypesettingRequest):
 
 @app.post("/tables/validate")
 def validate_table(request: TableRequest):
-    return {"valid": not TableSpec(request.rows, request.repeat_header).validate(), "issues": TableSpec(request.rows, request.repeat_header).validate()}
+    engine = CalsTableEngine()
+    issues = engine.inspect_matrix(request.rows)
+    if not issues:
+        issues = engine.inspect_matrix(request.rows)
+    return {"valid": not issues, "issues": issues}
+
+
+@app.post("/tables/inspect-xml")
+def inspect_table_xml(request: XmlTableRequest):
+    issues = CalsTableEngine().inspect_xml(request.xml)
+    return {"valid": not issues, "issues": issues}
+
+
+@app.post("/math/validate-mathml")
+def validate_mathml(request: MathMlRequest):
+    issues = MathEngine().validate_mathml(request.mathml)
+    return {"valid": not issues, "issues": issues}
+
+
+@app.post("/math/validate-tex")
+def validate_tex(request: TexRequest):
+    issues = MathEngine().validate_tex(request.tex)
+    return {"valid": not issues, "issues": issues}
+
+
+@app.post("/math/tex-preview")
+def tex_preview(request: TexRequest):
+    try:
+        return {"mathml": MathEngine().tex_to_mathml(request.tex)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/references/inspect")
+def inspect_references(request: XmlRequest):
+    issues = FootnoteReferenceEngine().inspect(request.xml)
+    return {"valid": not issues, "issues": issues}
 
 
 @app.post("/pdf/compose")
@@ -143,4 +196,8 @@ def compose_pdf(request: PdfRequest):
 
 @app.post("/qa/inspect")
 def qa(request: QaRequest):
-    return {"findings": QualityAssurance().inspect(request.xml, request.body, request.missing_assets)}
+    findings = QualityAssurance().inspect(request.xml, request.body, request.missing_assets)
+    findings += FootnoteReferenceEngine().inspect(request.xml)
+    findings += CalsTableEngine().inspect_xml(request.xml)
+    suggestions = PublishingAssistant().suggestions(request.xml, findings, request.use_ollama, request.ollama_model)
+    return {"findings": findings, "suggestions": suggestions}
