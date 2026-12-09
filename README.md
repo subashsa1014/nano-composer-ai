@@ -1,40 +1,42 @@
 # Nano Composer AI
 
-## Milestone 3 — XML Schema and Source Editing
+Nano Composer AI is an original modular publishing application repository.
 
-This milestone adds standards-based validation and approval-gated editing:
+## Implemented milestones
 
-- DTD validation with `lxml.etree.DTD`
-- XSD 1.0 validation with `lxml.etree.XMLSchema`
-- Relax NG validation with `lxml.etree.RelaxNG`
-- Schematron validation with `lxml.etree.Schematron`
-- XPath evaluation and XSLT transformation
-- XPath-based approved XML edits
-- Undo/redo history
-- Source-preserving unknown-extension handling
-- Duplicate-ID and broken-reference structural checks
+- XML parsing and JATS structural diagnostics
+- DTD, XSD, Relax NG, and Schematron validation adapters
+- XPath and XSLT processing
+- Approval-gated XML edits and undo history
+- Publishing workstation React UI shell
+- Independent pagination estimates and text frames
+- Table validation
+- Vector PDF composition through ReportLab
+- Automated quality checks
 
-### Run the Python service
+## Running
 
 ```bash
 cd python
 python -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 uvicorn app.main:app --reload
+
+cd ../frontend
+npm install
+npm run dev
 ```
 
-API documentation is available at `http://127.0.0.1:8000/docs`.
-
-### Test
+## Testing
 
 ```bash
 cd python
 .venv/bin/python -m pytest
-
-cd rust/xml-analyzer
-cargo test
+cd ../frontend
+npm test
+npm run build
 ```
 
-### Honest scope
+## Scope
 
-The service provides real DTD/XSD/Relax NG/Schematron processing for supplied schemas. JATS DTD package assets are not bundled, and Relax NG or Schematron convenience presets should be supplied by the user or configured publishing profile. Text editing and source undo are functional through the API; a desktop XML editor UI remains a separate composition milestone.
+The desktop shell is web-technology based and intended for Tauri packaging. The vector PDF engine is implemented. Advanced automatic kerning, hyphenation, CALS rowspan/layout, equation typesetting, and full production workflow are engine modules planned for subsequent detailed milestones and are not claimed here as complete.
