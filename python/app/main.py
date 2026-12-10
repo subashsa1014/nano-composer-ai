@@ -13,6 +13,7 @@ from app.reference_engine import FootnoteReferenceEngine
 from app.ai_assistant import PublishingAssistant
 from app.export_engine import create_epub, create_production_package, jats_to_html
 from app.project_store import ProjectStore
+from app.production_preflight import ProductionPreflight
 
 
 class XmlRequest(BaseModel):
@@ -36,6 +37,10 @@ class TypesettingRequest(BaseModel):
     margin_mm: float = 18
 class PdfRequest(TypesettingRequest):
     output_path: str = "nano-composer-output.pdf"
+class PreflightRequest(BaseModel):
+    pdf_path: str
+    xml: str = ""
+    missing_assets: list[str] = []
 class TableRequest(BaseModel):
     rows: list[list[str]]
     repeat_header: bool = False
@@ -68,7 +73,7 @@ class WorkflowRequest(BaseModel):
     actor: str = "local"
     comment: str = ""
 
-app = FastAPI(title="Nano Composer AI Publishing Engine", version="0.7.0")
+app = FastAPI(title="Nano Composer AI Publishing Engine", version="0.9.0")
 store = ProjectStore()
 
 @app.post("/jats/validate")
@@ -96,7 +101,7 @@ def xpath(request: XPathRequest):
 @app.post("/jats/xslt")
 def xslt(request: SchemaRequest):
     try: return {"output": JatsXmlEngine(request.xml).xslt(request.schema)}
-    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc: raise HTTPException(status_code=400, detail=str(exc)}
 
 @app.post("/jats/validate/dtd")
 def validate_dtd(request: SchemaRequest):
@@ -151,6 +156,15 @@ def inspect_references(request: XmlRequest):
 def compose_pdf(request: PdfRequest):
     try: return PdfCompositionEngine().compose(request.title, request.body, request.output_path)
     except Exception as exc: raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/production/preflight")
+def production_preflight(request: PreflightRequest):
+    preflight = ProductionPreflight()
+    pdf = preflight.inspect(request.pdf_path)
+    source = preflight.inspect_source(request.xml, request.missing_assets) if request.xml else {"passed": True, "findings": []}
+    findings = pdf["findings"] + source["findings"]
+    return {"passed": pdf["passed"] and source["passed"], "pages": pdf["pages"], "bytes": pdf["bytes"] if "bytes" in pdf else 0, "vector": pdf.get("vector", False), "findings": findings}
+
 @app.post("/qa/inspect")
 def qa(request: QaRequest):
     findings = QualityAssurance().inspect(request.xml, request.body, request.missing_assets)
