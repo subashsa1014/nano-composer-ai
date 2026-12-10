@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { chooseXmlFile, writeTextFile } from './desktop';
 
 const API = 'http://127.0.0.1:8000';
 const workspaces = ['XML Editing', 'Typesetting', 'Tables', 'Mathematics', 'Proofreading', 'Quality Control', 'Production'];
@@ -74,10 +75,11 @@ export default function App() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.prevent.preventDefault(); saveTab(); }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); saveTab(); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') { event.preventDefault(); newTab(); }
       if ((event.ctrlKey || event.metaKey) && event.key === '+') { event.preventDefault(); setZoom(z => Math.min(200, z + 10)); }
       if ((event.ctrlKey || event.metaKey) && event.key === '-') { event.preventDefault(); setZoom(z => Math.max(40, z - 10)); }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') { event.preventDefault(); openXml(); }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
@@ -100,16 +102,41 @@ export default function App() {
     setActive(tabs.length);
   };
 
+  const openXml = async () => {
+    try {
+      const selected = await chooseXmlFile();
+      if (!selected) return;
+      const name = selected.path.split(/[\\/]/).pop() || 'document.xml';
+      setTabs(items => [...items, { name, xml: selected.content, dirty: false, path: selected.path }]);
+      setActive(tabs.length);
+      setStatus(`Opened ${name}`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Unable to open file');
+    }
+  };
+
   const closeTab = (index: number) => {
     if (tabs.length === 1) return;
     setTabs(items => items.filter((_, i) => i !== index));
     setActive(i => i >= index ? Math.max(0, i - 1) : i);
   };
 
-  const saveTab = () => {
+  const saveTab = async () => {
     if (!current) return;
-    setTabs(items => items.map((tab, i) => i === active ? { ...tab, dirty: false } : tab));
-    setStatus('Saved');
+    try {
+      if (current.path) {
+        await writeTextFile(current.path, current.xml);
+        setStatus('Saved');
+      } else {
+        const blob = new Blob([current.xml], { type: 'application/xml' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a'); link.href = url; link.download = current.name; link.click(); URL.revokeObjectURL(url);
+        setStatus('Downloaded XML');
+      }
+      setTabs(items => items.map((tab, i) => i === active ? { ...tab, dirty: false } : tab));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Unable to save file');
+    }
   };
 
   const validateXml = async () => {
@@ -176,7 +203,7 @@ export default function App() {
   };
 
   const runMenuAction = (menu: string) => {
-    if (menu === 'File') newTab();
+    if (menu === 'File') openXml();
     if (menu === 'Edit') undo();
     if (menu === 'XML') validateXml();
     if (menu === 'Layout') paginate();
@@ -190,7 +217,7 @@ export default function App() {
       <nav className="menu" aria-label="Application menu">{menus.map(menu => <button key={menu} onClick={() => runMenuAction(menu)}>{menu}</button>)}</nav>
       <div className="ribbon">
         <button onClick={newTab} title="New document (Ctrl+N)">New</button>
-        <button onClick={validateXml} title="Open XML for validation">Open / Validate</button>
+        <button onClick={openXml} title="Open XML (Ctrl+O)">Open</button>
         <button onClick={saveTab} title="Save (Ctrl+S)">Save</button>
         <button onClick={undo}>Undo</button>
         <button onClick={() => setDark(v => !v)}>Theme</button>
@@ -237,7 +264,7 @@ export default function App() {
           <div className="two"><label>Size<input type="number" value={fontSize} onChange={event => setFontSize(Number(event.target.value))}/></label><label>Leading<input type="number" value={leading} onChange={event => setLeading(Number(event.target.value))}/></label></div>
           <label>Alignment<select value={alignment} onChange={event => setAlignment(event.target.value)}><option>Justified</option><option>Left</option><option>Centered</option><option>Right</option></select></label>
           <div className="properties"><b>Paragraph</b><label><span>Keep with next</span><input type="checkbox" /></label><div>Widow / orphan 2 / 2</div><div>Font: {font}</div><div>{fontSize} pt / {leading} pt</div><div>{alignment}</div></div>
-          <div className="panel-title">Quality findings</div>
+          <div class="panel-title">Quality findings</div>
           <div className="findings">{findings.length ? findings.slice(0, 12).map((finding, index) => <div key={index} className={finding.severity || 'warning'}><b>{finding.code || 'Finding'}</b><span>{finding.message || finding.description}</span></div>) : <div className="finding-ok">{output}</div>}</div>
         </aside>}
       </main>
