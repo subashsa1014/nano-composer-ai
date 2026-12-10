@@ -1,3 +1,4 @@
-import type { ConfigEnv } from 'vite';
-
-export default { server: { port: 5173 } };
+export default {
+  server: { port: 5173, strictPort: true },
+  build: { outDir: 'dist', emptyOutDir: true },
+};
