@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { chooseXmlFile, writeTextFile } from './desktop';
+import { extractArticleTitle, stripXmlMarkup } from './workspace';
 
-const API = 'http://127.0.0.1:8000';
+const API = (import.meta.env.VITE_API_URL as string | undefined) || 'http://127.0.0.1:8000';
 const workspaces = ['XML Editing', 'Typesetting', 'Tables', 'Mathematics', 'Proofreading', 'Quality Control', 'Production'];
 const menus = ['File', 'Edit', 'View', 'Insert', 'Format', 'Layout', 'Page', 'XML', 'Table', 'Math', 'References', 'Tools', 'Window', 'Help'];
 
-const sampleXml = `<article xmlns="http://example.org/jats"><front><article-meta><title-group><article-title>Adaptive Publishing Systems</article-title></title-group></article-meta></front><body><sec id="introduction"><title>Introduction</title><p>Professional scientific publishing requires reproducible composition and print-ready output.</p><p>Nano Composer AI connects JATS/XML editing to pagination and vector PDF production.</p></sec></body><back><ref-list><ref id="ref1"><mixed-citation>Publication standards reference.</mixed-citation></ref></ref-list></back></article>`;
+const sampleXml = `<article xmlns="http://example.org/jats"><front><article-meta><title-group><article-title>Adaptive Publishing Systems</article-title></title-group></article-meta></front><body><sec><title>Introduction</title><p>Artificial intelligence can assist scientific publishing while preserving explicit human approval and source traceability.</p></sec></body></article>`;
 
 type Tab = { name: string; xml: string; dirty: boolean; path?: string };
 type Finding = { severity?: string; code?: string; message?: string; description?: string };
 
 async function api(path: string, body?: unknown) {
-  const response = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+  const response = await fetch(API + path, {
+    method: body ? 'POST' : 'GET',
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
   if (!response.ok) throw new Error(await response.text());
   return response.json();
 }
@@ -23,6 +28,7 @@ export default function App() {
   const [active, setActive] = useState(0);
   const [zoom, setZoom] = useState(84);
   const [page, setPage] = useState(1);
+  const [columns, setColumns] = useState(1);
   const [findings, setFindings] = useState<Finding[]>([]);
   const [xpath, setXpath] = useState('//article-title');
   const [xpathResult, setXpathResult] = useState('');
@@ -34,12 +40,15 @@ export default function App() {
   const [output, setOutput] = useState('No findings');
   const [leftVisible, setLeftVisible] = useState(true);
   const [rightVisible, setRightVisible] = useState(true);
+  const [pageCount, setPageCount] = useState(3);
   const history = useRef<string[]>([]);
   const current = tabs[active];
 
   useEffect(() => {
     const saved = localStorage.getItem('nano-composer-autosave');
-    if (saved) { try { setTabs([JSON.parse(saved) as Tab]); } catch { /* ignore damaged recovery data */ } }
+    if (saved) {
+      try { setTabs([JSON.parse(saved) as Tab]); } catch { /* preserve a fresh document */ }
+    }
   }, []);
 
   useEffect(() => {
@@ -53,7 +62,7 @@ export default function App() {
     const handler = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); void saveTab(); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') { event.preventDefault(); newTab(); }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') { event.preventDefault(); void openXml(); }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') { event.preventEvent?.(); void openXml(); }
       if ((event.ctrlKey || event.metaKey) && event.key === '+') { event.preventDefault(); setZoom(z => Math.min(200, z + 10)); }
       if ((event.ctrlKey || event.metaKey) && event.key === '-') { event.preventDefault(); setZoom(z => Math.max(40, z - 10)); }
     };
@@ -103,7 +112,8 @@ export default function App() {
       } else {
         const blob = new Blob([current.xml], { type: 'application/xml' });
         const url = URL.createObjectURL(blob);
-        const link = document.createElement('a'); link.href = url; link.download = current.name; link.click(); URL.revokeObjectURL(url);
+        const link = document.createElement('a');
+        link.href = url; link.download = current.name; link.click(); URL.revokeObjectURL(url);
         setStatus('Downloaded XML');
       }
       setTabs(items => items.map((tab, i) => i === active ? { ...tab, dirty: false } : tab));
@@ -130,27 +140,44 @@ export default function App() {
   const runQa = async () => {
     if (!current) return;
     setStatus('Running quality assurance…');
-    try { const result = await api('/qa/inspect', { xml: current.xml, body: 'Professional document composition', missing_assets: [] }); setFindings(result.findings); setOutput(`${result.findings.length} QA finding(s)`); setWorkspace('Quality Control'); }
-    catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
+    try {
+      const result = await api('/qa/inspect', { xml: current.xml, body: stripXmlMarkup(current.xml), missing_assets: [] });
+      setFindings(result.findings);
+      setOutput(`${result.findings.length} quality finding(s)`);
+    } catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
   };
 
   const paginate = async () => {
     if (!current) return;
-    try { const title = current.xml.match(/<article-title[^>]*>([^<]+)</)?.[1] || current.name; const body = current.xml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); const result = await api('/typesetting/paginate', { title, body }); setOutput(`${result.pageCount} page(s) · ${result.overflow ? 'overflow' : 'no overflow'}`); setWorkspace('Typesetting'); }
-    catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
+    try {
+      const title = extractArticleTitle(current.xml, current.name);
+      const body = stripXmlMarkup(current.xml);
+      const result = await api('/typesetting/paginate', { title, body, columns, gutter_mm: 5, header: title, footer: 'Page {page}' });
+      setPageCount(result.pageCount || 1);
+      setOutput(`${result.pageCount} page(s); ${result.overflow ? 'overflow detected' : 'no frame overflow'}`);
+    } catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
   };
 
   const composePdf = async () => {
     if (!current) return;
     setStatus('Composing vector PDF…');
-    try { const title = current.xml.match(/<article-title[^>]*>([^<]+)</)?.[1] || current.name; const body = current.xml.replace(/<[^>]+>/g, '\n').replace(/\n+/g, '\n').trim(); const result = await api('/pdf/compose', { title, body, output_path: 'nano-composer-output.pdf' }); setOutput(`Vector PDF created: ${result.path} (${result.bytes} bytes)`); setWorkspace('Production'); }
-    catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
+    try {
+      const title = extractArticleTitle(current.xml, current.name);
+      const body = stripXmlMarkup(current.xml);
+      const result = await api('/pdf/compose', { title, body, output_path: 'nano-composer-output.pdf' });
+      setOutput(`Created vector PDF: ${result.bytes} bytes`);
+      setStatus('PDF ready');
+    } catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
   };
 
   const exportHtml = async () => {
     if (!current) return;
-    try { const result = await api('/exports/html', { xml: current.xml, title: current.name }); const blob = new Blob([result.html], { type: 'text/html' }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `${current.name}.html`; link.click(); URL.revokeObjectURL(url); setOutput('HTML export downloaded'); }
-    catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
+    try {
+      const result = await api('/exports/html', { xml: current.xml, title: current.name });
+      const blob = new Blob([result.html], { type: 'text/html' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a'); link.href = url; link.download = 'article.html'; link.click(); URL.revokeObjectURL(url);
+    } catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
   };
 
   const runMenuAction = (menu: string) => {
@@ -166,18 +193,22 @@ export default function App() {
     <header className="titlebar"><span>NANO COMPOSER AI</span><span className="autosave">● {status}</span></header>
     <nav className="menu" aria-label="Application menu">{menus.map(menu => <button key={menu} onClick={() => runMenuAction(menu)}>{menu}</button>)}</nav>
     <div className="ribbon">
-      <button onClick={newTab}>New</button><button onClick={() => void openXml()} title="Open XML (Ctrl+O)">Open</button><button onClick={() => void saveTab()} title="Save (Ctrl+S)">Save</button><button onClick={undo}>Undo</button><button onClick={() => setDark(v => !v)}>Theme</button><button onClick={() => void paginate()}>Paginate</button><button onClick={() => void runQa()}>QA</button><button onClick={() => void composePdf()}>Export PDF</button><button onClick={() => void exportHtml()}>Export HTML</button><button onClick={() => setLeftVisible(v => !v)}>Left</button><button onClick={() => setRightVisible(v => !v)}>Right</button>
+      <button onClick={newTab}>New</button><button onClick={() => void openXml()} title="Open XML (Ctrl+O)">Open</button><button onClick={() => void saveTab()} title="Save (Ctrl+S)">Save</button>
+      <button onClick={() => void validateXml()}>Validate</button><button onClick={() => void runQa()}>QA</button><button onClick={() => void paginate()}>Paginate</button><button onClick={() => void composePdf()}>PDF</button><button onClick={() => void exportHtml()}>HTML</button>
+      <button onClick={() => setLeftVisible(v => !v)}>Left</button><button onClick={() => setRightVisible(v => !v)}>Right</button>
       <div className="zoom-controls"><button onClick={() => setZoom(z => Math.max(40, z - 10))}>−</button><span>{zoom}%</span><button onClick={() => setZoom(z => Math.min(200, z + 10))}>+</button></div>
     </div>
     <main className={`workbench ${leftVisible ? '' : 'hide-left'} ${rightVisible ? '' : 'hide-right'}`}>
-      {leftVisible && <aside className="left"><div className="panel-title">Document</div><div className="tree"><b>▾ {current?.name}</b><small>front / article-meta</small><small>body / sections</small><small>back / references</small></div><div className="panel-title">Thumbnails</div><div className="thumbnails">{[1,2,3].map(n => <button key={n} className={page === n ? 'selected' : ''} onClick={() => setPage(n)}><span>{n}</span></button>)}</div></aside>}
+      {leftVisible && <aside className="left"><div className="panel-title">Document</div><div className="tree"><b>▾ {current?.name}</b><small>front / article-meta</small><small>body / sections</small></div><div className="thumbnails">{Array.from({ length: pageCount }, (_, i) => i + 1).map(n => <button key={n} className={page === n ? 'active' : ''} onClick={() => setPage(n)}><span>{n}</span></button>)}</div></aside>}
       <section className="center">
-        <div className="tabs">{tabs.map((tab, index) => <button key={`${tab.name}-${index}`} className={active === index ? 'active' : ''} onClick={() => setActive(index)}>{tab.dirty ? '● ' : ''}{tab.name}<span role="button" onClick={event => { event.stopPropagation(); closeTab(index); }}>×</span></button>)}</div>
+        <div className="tabs">{tabs.map((tab, index) => <button key={`${tab.name}-${index}`} className={active === index ? 'active' : ''} onClick={() => setActive(index)}>{tab.dirty ? '● ' : ''}{tab.name}<span onClick={event => { event.stopPropagation(); closeTab(index); }}>×</span></button>)}</div>
         <div className="workspace-tabs">{workspaces.map(name => <button key={name} className={workspace === name ? 'active' : ''} onClick={() => setWorkspace(name)}>{name}</button>)}</div>
-        {workspace === 'XML Editing' ? <div className="xml-workspace"><textarea className="xml-editor" value={current?.xml || ''} onChange={event => updateXml(event.target.value)} spellCheck={false}/><div className="xpath"><input value={xpath} onChange={event => setXpath(event.target.value)} aria-label="XPath expression"/><button onClick={() => void runXpath()}>Run XPath</button><pre>{xpathResult}</pre></div></div> : <div className="canvas-wrap"><div className="ruler horizontal"/><div className="page" style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'top center' }}><article><div className="page-meta">JOURNAL · 2026</div><h1>{current?.xml.match(/<article-title[^>]*>([^<]+)</)?.[1] || 'Untitled article'}</h1><p className="author">Research Article</p><hr/><h2>Introduction</h2><p className="body-copy">Professional scientific publishing requires reproducible composition and print-ready output.</p><p className="body-copy">Nano Composer AI integrates JATS/XML editing with vector PDF production.</p><div className="equation">∑<sub>i=1</sub><sup>n</sup> x<sub>i</sub> = x<sub>1</sub> + ··· + x<sub>n</sub> <span>(1)</span></div></article></div></div>}
+        {workspace === 'XML Editing' ? <div className="xml-workspace"><textarea className="xml-editor" value={current?.xml || ''} onChange={event => updateXml(event.target.value)} spellCheck={false} /><div className="xpath"><input value={xpath} onChange={event => setXpath(event.target.value)} /><button onClick={() => void runXpath()}>Run XPath</button><pre>{xpathResult}</pre></div></div> :
+          workspace === 'Quality Control' ? <div className="findings"><h3>Quality Control</h3>{findings.map((finding, i) => <div className={finding.severity || 'info'} key={i}><b>{finding.code || finding.severity}</b><span>{finding.message || finding.description}</span></div>)}</div> :
+          <div className="canvas-wrap"><div className="ruler horizontal">{Array.from({ length: 13 }, (_, i) => <span key={i}>{i * 10}</span>)}</div><div className="page" style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'top center' }}><article><h1>{extractArticleTitle(current?.xml || '', 'Untitled article')}</h1><div style={{ columns }}>{stripXmlMarkup(current?.xml || '').split(/\. /).map((text, i) => <p key={i}>{text}{i === 0 ? '.' : ''}</p>)}</div></article></div></div>}
       </section>
-      {rightVisible && <aside className="right"><div className="panel-title">Inspector</div><label>Font<select value={font} onChange={event => setFont(event.target.value)}><option>Source Serif 4</option><option>IBM Plex Sans</option><option>Times-Roman</option></select></label><div className="two"><label>Size<input type="number" value={fontSize} onChange={event => setFontSize(Number(event.target.value))}/></label><label>Leading<input type="number" value={leading} onChange={event => setLeading(Number(event.target.value))}/></label></div><label>Alignment<select value={alignment} onChange={event => setAlignment(event.target.value)}><option>Justified</option><option>Left</option><option>Centered</option><option>Right</option></select></label><div className="properties"><b>Paragraph</b><label><span>Keep with next</span><input type="checkbox"/></label><div>Widow / orphan 2 / 2</div><div>{font}: {fontSize} pt / {leading} pt</div><div>{alignment}</div></div><div className="panel-title">Quality findings</div><div className="findings">{findings.length ? findings.slice(0,12).map((finding,index) => <div key={index} className={finding.severity || 'warning'}><b>{finding.code || 'Finding'}</b><span>{finding.message || finding.description}</span></div>) : <div className="finding-ok">{output}</div>}</div></aside>}
+      {rightVisible && <aside className="right"><div className="panel-title">Inspector</div><label>Font<select value={font} onChange={event => setFont(event.target.value)}><option>Source Serif 4</option><option>Georgia</option><option>Times New Roman</option></select></label><label>Size (pt)<input type="number" value={fontSize} onChange={event => setFontSize(Number(event.target.value))} /></label><label>Leading (pt)<input type="number" value={leading} onChange={event => setLeading(Number(event.target.value))} /></label><label>Alignment<select value={alignment} onChange={event => setAlignment(event.target.value)}><option>Justified</option><option>Left</option><option>Centered</option><option>Right</option></select></label><label>Columns<select value={columns} onChange={event => setColumns(Number(event.target.value))}><option value="1">1 column</option><option value="2">2 columns</option><option value="3">3 columns</option></select></label><div className="output">{output}</div></aside>}
     </main>
-    <footer className="statusbar"><span>Page {page} of 3</span><span>{workspace}</span><span>UTF-8 · JATS 1.3</span><span>{status}</span></footer>
+    <footer className="statusbar"><span>Page {page} of {pageCount}</span><span>{workspace}</span><span>UTF-8 · JATS 1.3</span><span>{status}</span></footer>
   </div>;
 }
