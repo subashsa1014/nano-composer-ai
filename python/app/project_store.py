@@ -36,14 +36,14 @@ class ProjectStore:
         with self._connect() as db:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS project_members(project_id TEXT NOT NULL, user_id TEXT NOT NOT NULL REFERENCES users(id), role TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(project_id,user_id));
+            CREATE TABLE IF NOT EXISTS project_members(project_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id), role TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(project_id,user_id));
             CREATE TABLE IF NOT EXISTS documents(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, xml TEXT NOT NULL, version INTEGER NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS revisions(id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id), version INTEGER NOT NULL, xml TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS workflow(document_id TEXT PRIMARY KEY REFERENCES documents(id), state TEXT NOT NULL, reviewer TEXT, comment TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS audit(id TEXT PRIMARY KEY, document_id TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, details TEXT NOT NULL, created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS production(id TEXT PRIMARY KEY, document_id TEXT NOT NULL, format TEXT NOT NULL, artifact TEXT NOT NULL, created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS comments(id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id), actor TEXT NOT NULL, body TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS change_tracking(id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id), before_version INTEGER NOT NULL, after_version INTEGER NOT NULL, summary TEXT NOT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS change_tracking(id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id), before_version INTEGER NOT NULL, after_version INTEGER NOT NULL, summary TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL);
             """)
 
     @staticmethod

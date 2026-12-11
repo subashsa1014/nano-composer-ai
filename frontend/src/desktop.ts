@@ -21,7 +21,7 @@ export async function chooseXmlFile(): Promise<{ path: string; content: string }
     filters: [{ name: 'JATS XML', extensions: ['xml'] }, { name: 'All files', extensions: ['*'] }],
   });
   if (!selected || Array.isArray(selected)) return null;
-  const path = typeof selected === 'string' ? selected : selected.path;
+  const path = typeof selected === 'string' ? selected : String((selected as unknown as { path: string }).path);
   const content = await readTextFile(path);
   return { path, content };
 }

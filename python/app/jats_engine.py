@@ -78,7 +78,7 @@ class JatsXmlEngine:
                 issues.append(XmlIssue("error", "DUPLICATE_ID", f"Duplicate id '{value}' ({count} occurrences)"))
 
         all_ids = set(ids)
-        for xref in self.root.xpath("//*[self::xref][@rid]"):
+        for xref in self.root.xpath("//*[local-name()='xref'][@rid]"):
             rid = xref.get("rid", "")
             for target in rid.split():
                 if target not in all_ids:
@@ -165,14 +165,16 @@ class JatsXmlEngine:
                     raise ValueError("Attribute name is required")
                 target.set(edit.name, edit.value)
             elif edit.operation == "append":
-                child = etree.Element(edit.name or "extension", nsmap={edit.namespace: edit.namespace} if edit.namespace else None)
+                child_name = f"{{{edit.namespace}}}{edit.name}" if edit.namespace and edit.name else (edit.name or "extension")
+                child = etree.Element(child_name)
                 child.text = edit.value
                 target.append(child)
             elif edit.operation in ("insert_before", "insert_after"):
                 parent = target.getparent()
                 if parent is None:
                     raise ValueError("Cannot insert relative to document root")
-                child = etree.Element(edit.name or "extension")
+                child_name = f"{{{edit.namespace}}}{edit.name}" if edit.namespace else (edit.name or "extension")
+                child = etree.Element(child_name)
                 child.text = edit.value
                 parent_index = parent.index(target)
                 parent.insert(parent_index + (edit.operation == "insert_after"), child)

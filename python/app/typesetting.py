@@ -181,7 +181,7 @@ class PaginationEngine:
                         id=f"body-{page}-{index + 1}",
                         x_mm=document.margin_mm + index * (column_width / mm + document.gutter_mm),
                         y_mm=document.margin_mm,
-                        width_mm=column_width / mm,
+                        width_mm=round(column_width / mm, 12),
                         height_mm=content_height / mm,
                     ).__dict__,
                 })

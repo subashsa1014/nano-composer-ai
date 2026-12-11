@@ -10,6 +10,15 @@ const sampleXml = `<article xmlns="http://example.org/jats"><front><article-meta
 
 type Tab = { name: string; xml: string; dirty: boolean; path?: string };
 type Finding = { severity?: string; code?: string; message?: string; description?: string };
+type QcCorrection = {
+  id: string;
+  kind: string;
+  before: string;
+  after: string;
+  confidence: number;
+  page?: number;
+  approved: boolean;
+};
 
 async function api(path: string, body?: unknown) {
   const response = await fetch(API + path, {
@@ -19,6 +28,16 @@ async function api(path: string, body?: unknown) {
   });
   if (!response.ok) throw new Error(await response.text());
   return response.json();
+}
+
+async function readPdfBase64(file: File) {
+  const bytes = await file.arrayBuffer();
+  let binary = '';
+  const chunk = new Uint8Array(bytes);
+  for (let i = 0; i < chunk.length; i += 8192) {
+    binary += String.fromCharCode(...chunk.slice(i, i + 8192));
+  }
+  return btoa(binary);
 }
 
 export default function App() {
@@ -38,6 +57,9 @@ export default function App() {
   const [alignment, setAlignment] = useState('Justified');
   const [status, setStatus] = useState('Ready');
   const [output, setOutput] = useState('No findings');
+  const [qcOriginalPdf, setQcOriginalPdf] = useState('');
+  const [qcCorrectedPdf, setQcCorrectedPdf] = useState('');
+  const [qcCorrections, setQcCorrections] = useState<QcCorrection[]>([]);
   const [leftVisible, setLeftVisible] = useState(true);
   const [rightVisible, setRightVisible] = useState(true);
   const [pageCount, setPageCount] = useState(3);
@@ -62,7 +84,7 @@ export default function App() {
     const handler = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); void saveTab(); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') { event.preventDefault(); newTab(); }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') { event.preventEvent?.(); void openXml(); }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') { event.preventDefault(); void openXml(); }
       if ((event.ctrlKey || event.metaKey) && event.key === '+') { event.preventDefault(); setZoom(z => Math.min(200, z + 10)); }
       if ((event.ctrlKey || event.metaKey) && event.key === '-') { event.preventDefault(); setZoom(z => Math.max(40, z - 10)); }
     };
@@ -170,6 +192,57 @@ export default function App() {
     } catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
   };
 
+  const selectQcPdf = async (kind: 'original' | 'corrected', file?: File) => {
+    if (!file) return;
+    try {
+      const encoded = await readPdfBase64(file);
+      if (kind === 'original') setQcOriginalPdf(encoded);
+      else setQcCorrectedPdf(encoded);
+      setStatus(`${kind === 'original' ? 'Original' : 'Corrected'} PDF selected`);
+    } catch (error) { setStatus(error instanceof Error ? error.message : 'Unable to read PDF'); }
+  };
+
+  const compareQcPdfs = async () => {
+    if (!qcOriginalPdf || !qcCorrectedPdf) {
+      setOutput('Select both the original and corrected PDFs');
+      return;
+    }
+    setStatus('Matching AI corrections…');
+    try {
+      const result = await api('/qc/corrections/compare', {
+        original_pdf: qcOriginalPdf,
+        corrected_pdf: qcCorrectedPdf,
+      });
+      setQcCorrections((result.corrections as QcCorrection[]).map(item => ({ ...item, approved: false })));
+      setOutput(`${result.count} correction(s) found; no changes are applied`);
+      setStatus('Corrections ready for review');
+    } catch (error) { setOutput(error instanceof Error ? error.message : 'PDF comparison failed'); }
+  };
+
+  const toggleQcCorrection = (id: string) => {
+    setQcCorrections(items => items.map(item => item.id === id ? { ...item, approved: !item.approved } : item));
+  };
+
+  const applyQcCorrections = async () => {
+    if (!current) return;
+    const approvedIds = qcCorrections.filter(item => item.approved).map(item => item.id);
+    if (!approvedIds.length) {
+      setOutput('Approve at least one correction before applying');
+      return;
+    }
+    setStatus('Applying approved corrections…');
+    try {
+      const result = await api('/qc/corrections/apply', {
+        xml: current.xml,
+        corrections: qcCorrections,
+        approved_ids: approvedIds,
+      });
+      updateXml(result.xml);
+      setOutput(`${result.applied} approved correction(s) applied to XML`);
+      setStatus('QC corrections applied');
+    } catch (error) { setOutput(error instanceof Error ? error.message : 'Unable to apply corrections'); }
+  };
+
   const exportHtml = async () => {
     if (!current) return;
     try {
@@ -204,7 +277,31 @@ export default function App() {
         <div className="tabs">{tabs.map((tab, index) => <button key={`${tab.name}-${index}`} className={active === index ? 'active' : ''} onClick={() => setActive(index)}>{tab.dirty ? '● ' : ''}{tab.name}<span onClick={event => { event.stopPropagation(); closeTab(index); }}>×</span></button>)}</div>
         <div className="workspace-tabs">{workspaces.map(name => <button key={name} className={workspace === name ? 'active' : ''} onClick={() => setWorkspace(name)}>{name}</button>)}</div>
         {workspace === 'XML Editing' ? <div className="xml-workspace"><textarea className="xml-editor" value={current?.xml || ''} onChange={event => updateXml(event.target.value)} spellCheck={false} /><div className="xpath"><input value={xpath} onChange={event => setXpath(event.target.value)} /><button onClick={() => void runXpath()}>Run XPath</button><pre>{xpathResult}</pre></div></div> :
-          workspace === 'Quality Control' ? <div className="findings"><h3>Quality Control</h3>{findings.map((finding, i) => <div className={finding.severity || 'info'} key={i}><b>{finding.code || finding.severity}</b><span>{finding.message || finding.description}</span></div>)}</div> :
+          workspace === 'Quality Control' ? <div className="qc-workspace">
+            <div className="findings">
+              <h3>Quality Control</h3>
+              {findings.map((finding, i) => <div className={finding.severity || 'info'} key={i}><b>{finding.code || finding.severity}</b><span>{finding.message || finding.description}</span></div>)}
+            </div>
+            <div className="qc-corrections">
+              <h3>AI PDF Corrections</h3>
+              <div className="qc-files">
+                <label>Original PDF<input type="file" accept="application/pdf" onChange={event => void selectQcPdf('original', event.target.files?.[0])} /></label>
+                <label>Corrected PDF<input type="file" accept="application/pdf" onChange={event => void selectQcPdf('corrected', event.target.files?.[0])} /></label>
+              </div>
+              <button className="qc-action" onClick={() => void compareQcPdfs()} disabled={!qcOriginalPdf || !qcCorrectedPdf}>Match Corrections</button>
+              <div className="qc-list">
+                {qcCorrections.map(correction => <label className="qc-correction" key={correction.id}>
+                  <input type="checkbox" checked={correction.approved} onChange={() => toggleQcCorrection(correction.id)} />
+                  <span><b>{correction.kind}{correction.page ? ` · page ${correction.page}` : ''}</b>
+                    <small>{correction.before ? `“${correction.before}” → ` : ''}{correction.after ? `“${correction.after}”` : '(delete)'}</small>
+                    <em>{Math.round(correction.confidence * 100)}% match</em>
+                  </span>
+                </label>)}
+                {!qcCorrections.length && <p>No PDF corrections matched yet.</p>}
+              </div>
+              <button className="qc-action" onClick={() => void applyQcCorrections()} disabled={!qcCorrections.some(item => item.approved)}>Apply Approved to XML</button>
+            </div>
+          </div> :
           <div className="canvas-wrap"><div className="ruler horizontal">{Array.from({ length: 13 }, (_, i) => <span key={i}>{i * 10}</span>)}</div><div className="page" style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'top center' }}><article><h1>{extractArticleTitle(current?.xml || '', 'Untitled article')}</h1><div style={{ columns }}>{stripXmlMarkup(current?.xml || '').split(/\. /).map((text, i) => <p key={i}>{text}{i === 0 ? '.' : ''}</p>)}</div></article></div></div>}
       </section>
       {rightVisible && <aside className="right"><div className="panel-title">Inspector</div><label>Font<select value={font} onChange={event => setFont(event.target.value)}><option>Source Serif 4</option><option>Georgia</option><option>Times New Roman</option></select></label><label>Size (pt)<input type="number" value={fontSize} onChange={event => setFontSize(Number(event.target.value))} /></label><label>Leading (pt)<input type="number" value={leading} onChange={event => setLeading(Number(event.target.value))} /></label><label>Alignment<select value={alignment} onChange={event => setAlignment(event.target.value)}><option>Justified</option><option>Left</option><option>Centered</option><option>Right</option></select></label><label>Columns<select value={columns} onChange={event => setColumns(Number(event.target.value))}><option value="1">1 column</option><option value="2">2 columns</option><option value="3">3 columns</option></select></label><div className="output">{output}</div></aside>}
