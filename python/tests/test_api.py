@@ -1,4 +1,9 @@
+import base64
+from io import BytesIO
+
+from docx import Document
 from fastapi.testclient import TestClient
+from pypdf import PdfReader
 from app.main import app
 
 client = TestClient(app)
@@ -66,3 +71,35 @@ def test_qc_correction_applies_to_jats_xml():
     })
     assert response.status_code == 200
     assert "fast" in response.json()["xml"]
+
+
+def test_docx_import_runs_through_jats_qc_and_pdf_composition():
+    document = Document()
+    document.add_paragraph("Research article", style="Title")
+    document.add_paragraph("Introduction", style="Heading 1")
+    document.add_paragraph("A paragraph for the manuscript & its readers.")
+    output = BytesIO()
+    document.save(output)
+
+    imported = client.post("/manuscript/import", json={
+        "filename": "research.docx",
+        "data_base64": base64.b64encode(output.getvalue()).decode("ascii"),
+    })
+    assert imported.status_code == 200
+    xml = imported.json()["xml"]
+
+    qc = client.post("/qa/inspect", json={"xml": xml, "body": "Research article Introduction A paragraph"})
+    assert qc.status_code == 200
+    assert "MISSING_DOI" in {finding["code"] for finding in qc.json()["findings"]}
+
+    pdf = client.post("/pdf/compose-jats", json={"xml": xml})
+    assert pdf.status_code == 200
+    assert pdf.content.startswith(b"%PDF-")
+    composed_text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(pdf.content)).pages)
+    assert "Introduction" in composed_text
+    assert "A paragraph for the manuscript & its readers." in composed_text
+
+
+def test_quality_assurance_rejects_malformed_xml():
+    response = client.post("/qa/inspect", json={"xml": "<article>"})
+    assert response.status_code == 422
