@@ -30,7 +30,7 @@ async function api(path: string, body?: unknown) {
   return response.json();
 }
 
-async function readPdfBase64(file: File) {
+async function readFileBase64(file: File) {
   const bytes = await file.arrayBuffer();
   let binary = '';
   const chunk = new Uint8Array(bytes);
@@ -38,6 +38,21 @@ async function readPdfBase64(file: File) {
     binary += String.fromCharCode(...chunk.slice(i, i + 8192));
   }
   return btoa(binary);
+}
+
+async function downloadComposedPdf(xml: string, filename: string) {
+  const response = await fetch(`${API}/pdf/compose-jats`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ xml }),
+  });
+  if (!response.ok) throw new Error(await response.text());
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export default function App() {
@@ -150,7 +165,10 @@ export default function App() {
       setFindings(result.issues.map((issue: Finding) => ({ ...issue, severity: issue.severity || 'error' })));
       setOutput(result.valid ? 'XML structure is valid' : `${result.issues.length} XML issue(s)`);
       setWorkspace('Quality Control');
-    } catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
+    } catch (error) {
+      setOutput(error instanceof Error ? error.message : 'Publishing service unavailable');
+      setStatus('XML validation failed');
+    }
   };
 
   const runXpath = async () => {
@@ -161,12 +179,22 @@ export default function App() {
 
   const runQa = async () => {
     if (!current) return;
+    await inspectXml(current.xml);
+  };
+
+  const inspectXml = async (xml: string): Promise<number | null> => {
     setStatus('Running quality assurance…');
     try {
-      const result = await api('/qa/inspect', { xml: current.xml, body: stripXmlMarkup(current.xml), missing_assets: [] });
+      const result = await api('/qa/inspect', { xml, body: stripXmlMarkup(xml), missing_assets: [] });
       setFindings(result.findings);
       setOutput(`${result.findings.length} quality finding(s)`);
-    } catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
+      setStatus('Quality assurance complete');
+      return result.findings.length;
+    } catch (error) {
+      setOutput(error instanceof Error ? error.message : 'Publishing service unavailable');
+      setStatus('Quality assurance failed');
+    }
+    return null;
   };
 
   const paginate = async () => {
@@ -177,25 +205,72 @@ export default function App() {
       const result = await api('/typesetting/paginate', { title, body, columns, gutter_mm: 5, header: title, footer: 'Page {page}' });
       setPageCount(result.pageCount || 1);
       setOutput(`${result.pageCount} page(s); ${result.overflow ? 'overflow detected' : 'no frame overflow'}`);
-    } catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
+    } catch (error) {
+      setOutput(error instanceof Error ? error.message : 'Publishing service unavailable');
+      setStatus('Pagination failed');
+    }
   };
 
   const composePdf = async () => {
     if (!current) return;
+    await composePdfForXml(current.xml, current.name);
+  };
+
+  const composePdfForXml = async (xml: string, sourceName: string, findingCount?: number) => {
     setStatus('Composing vector PDF…');
     try {
-      const title = extractArticleTitle(current.xml, current.name);
-      const body = stripXmlMarkup(current.xml);
-      const result = await api('/pdf/compose', { title, body, output_path: 'nano-composer-output.pdf' });
-      setOutput(`Created vector PDF: ${result.bytes} bytes`);
+      const filename = `${sourceName.replace(/\.(docx|xml)$/i, '') || 'manuscript'}.pdf`;
+      await downloadComposedPdf(xml, filename);
+      setOutput(`Composed PDF downloaded${findingCount === undefined ? '' : ` · ${findingCount} QC finding(s)`}`);
       setStatus('PDF ready');
-    } catch (error) { setOutput(error instanceof Error ? error.message : 'Publishing service unavailable'); }
+    } catch (error) {
+      setOutput(error instanceof Error ? error.message : 'Publishing service unavailable');
+      setStatus('PDF composition failed');
+    }
+  };
+
+  const importManuscript = async (file?: File) => {
+    if (!file) return;
+    setStatus('Importing manuscript…');
+    try {
+      let xml: string;
+      let warnings: string[] = [];
+      if (file.name.toLowerCase().endsWith('.xml')) {
+        xml = await file.text();
+      } else if (file.name.toLowerCase().endsWith('.docx')) {
+        const imported = await api('/manuscript/import', {
+          filename: file.name,
+          data_base64: await readFileBase64(file),
+        });
+        xml = imported.xml;
+        warnings = imported.warnings || [];
+      } else {
+        throw new Error('Choose a Microsoft Word .docx or JATS .xml manuscript');
+      }
+
+      const tabName = file.name.replace(/\.docx$/i, '.xml');
+      setTabs(items => [...items, { name: tabName, xml, dirty: !file.name.toLowerCase().endsWith('.xml') }]);
+      setActive(tabs.length);
+      setWorkspace('Quality Control');
+      setQcCorrections([]);
+      setOutput(warnings.join(' '));
+      const findingCount = await inspectXml(xml);
+      if (findingCount !== null) {
+        await composePdfForXml(xml, file.name, findingCount);
+        if (warnings.length) {
+          setOutput(`Composed PDF downloaded · ${findingCount} QC finding(s) · ${warnings.join(' ')}`);
+        }
+      }
+    } catch (error) {
+      setOutput(error instanceof Error ? error.message : 'Unable to import manuscript');
+      setStatus('Manuscript import failed');
+    }
   };
 
   const selectQcPdf = async (kind: 'original' | 'corrected', file?: File) => {
     if (!file) return;
     try {
-      const encoded = await readPdfBase64(file);
+      const encoded = await readFileBase64(file);
       if (kind === 'original') setQcOriginalPdf(encoded);
       else setQcCorrectedPdf(encoded);
       setStatus(`${kind === 'original' ? 'Original' : 'Corrected'} PDF selected`);
@@ -221,6 +296,12 @@ export default function App() {
 
   const toggleQcCorrection = (id: string) => {
     setQcCorrections(items => items.map(item => item.id === id ? { ...item, approved: !item.approved } : item));
+  };
+
+  const clearQcCorrections = () => {
+    setQcCorrections([]);
+    setOutput('All matched corrections cleared');
+    setStatus('Corrections cleared');
   };
 
   const applyQcCorrections = async () => {
@@ -284,11 +365,15 @@ export default function App() {
             </div>
             <div className="qc-corrections">
               <h3>AI PDF Corrections</h3>
+              <label className="manuscript-import">Import original manuscript (.docx or .xml)
+                <input type="file" accept=".docx,.xml,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/xml,text/xml" onChange={event => { void importManuscript(event.target.files?.[0]); event.target.value = ''; }} />
+              </label>
               <div className="qc-files">
                 <label>Original PDF<input type="file" accept="application/pdf" onChange={event => void selectQcPdf('original', event.target.files?.[0])} /></label>
                 <label>Corrected PDF<input type="file" accept="application/pdf" onChange={event => void selectQcPdf('corrected', event.target.files?.[0])} /></label>
               </div>
               <button className="qc-action" onClick={() => void compareQcPdfs()} disabled={!qcOriginalPdf || !qcCorrectedPdf}>Match Corrections</button>
+              <button className="qc-action" onClick={clearQcCorrections} disabled={!qcCorrections.length}>Clear All Corrections</button>
               <div className="qc-list">
                 {qcCorrections.map(correction => <label className="qc-correction" key={correction.id}>
                   <input type="checkbox" checked={correction.approved} onChange={() => toggleQcCorrection(correction.id)} />

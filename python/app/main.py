@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import base64
+import binascii
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from app.ai_assistant import PublishingAssistant
 from app.export_engine import create_epub, create_production_package, jats_to_html
 from app.jats_engine import JatsXmlEngine, SourcePreservingEditor, XmlEdit
+from app.manuscript_import import DocxManuscriptImporter
 from app.math_engine import MathEngine
 from app.pdf_engine import PdfCompositionEngine
 from app.qc_corrections import PdfCorrectionEngine
@@ -69,6 +72,29 @@ class QcApplyRequest(BaseModel):
     approved_ids: list[str] | None = None
 
 
+class ManuscriptImportRequest(BaseModel):
+    filename: str
+    data_base64: str
+
+
+@app.post("/manuscript/import")
+def import_manuscript(request: ManuscriptImportRequest):
+    if not request.filename.lower().endswith(".docx"):
+        raise HTTPException(status_code=422, detail="Only Microsoft Word .docx files are supported")
+    if len(request.data_base64) > 4 * ((20 * 1024 * 1024 + 2) // 3):
+        raise HTTPException(status_code=413, detail="Word manuscripts must be smaller than 20 MiB")
+    try:
+        data = base64.b64decode(request.data_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="The uploaded Word file is not valid base64 data") from exc
+    if len(data) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Word manuscripts must be smaller than 20 MiB")
+    try:
+        return DocxManuscriptImporter().convert(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/typesetting/paginate")
 def paginate(request: TypesettingRequest):
     style = ParagraphStyleSpec(font_family="Times-Roman", font_size_pt=10, leading_pt=12, alignment="justify")
@@ -121,7 +147,13 @@ def edit_xml(request: dict):
 
 @app.post("/qa/inspect")
 def qa_inspect(request: dict):
-    findings = QualityAssurance().inspect(request["xml"], request.get("body", ""), request.get("missing_assets", []))
+    try:
+        structural = [item.to_dict() for item in JatsXmlEngine(request["xml"]).structural_issues()]
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid XML: {exc}") from exc
+    findings = structural + QualityAssurance().inspect(
+        request["xml"], request.get("body", ""), request.get("missing_assets", [])
+    )
     suggestions = PublishingAssistant().suggestions(
         request["xml"], findings, request.get("use_ollama", False), request.get("model", "llama3.2")
     )
@@ -134,6 +166,21 @@ def compose_pdf(request: PdfComposeRequest):
         return PdfCompositionEngine().compose(request.title, request.body, request.output_path)
     except (RuntimeError, OSError) as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/pdf/compose-jats")
+def compose_jats_pdf(request: XmlRequest):
+    try:
+        content = PdfCompositionEngine().compose_jats(request.xml)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="manuscript.pdf"'},
+    )
 
 
 @app.post("/exports/html")
